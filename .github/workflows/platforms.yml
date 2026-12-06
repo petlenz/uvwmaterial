@@ -1,0 +1,67 @@
+name: Platforms
+# Configures the project against an installed tmech, builds the test suite and
+# runs ctest on Linux, macOS and Windows.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: build-and-test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: ubuntu-gcc-14, os: ubuntu-24.04 }
+          - { name: macos-appleclang, os: macos-latest }
+          - { name: windows-msvc, os: windows-latest }
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Checkout tmech (pinned)
+        uses: actions/checkout@v4
+        with:
+          repository: petlenz/tmech
+          ref: 5f649304c0075612f86009e7e64ca7b8c45f5517  # v1.2.0
+          path: tmech-src
+
+      - name: Dependencies
+        run: |
+          case "$RUNNER_OS" in
+            Linux) sudo apt-get update && sudo apt-get install -y g++-14 ninja-build libboost-dev nlohmann-json3-dev ;;
+            macOS) brew install ninja boost nlohmann-json ;;
+            Windows) vcpkg install boost-math nlohmann-json --triplet x64-windows ;;
+          esac
+
+      - name: Configure options
+        run: |
+          case "$RUNNER_OS" in
+            Linux) echo "CMAKE_ARGS=-G Ninja -DCMAKE_CXX_COMPILER=g++-14" >> "$GITHUB_ENV" ;;
+            macOS) echo "CMAKE_ARGS=-G Ninja" >> "$GITHUB_ENV" ;;
+            Windows) echo "CMAKE_ARGS=-DCMAKE_TOOLCHAIN_FILE=$VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake -DVCPKG_TARGET_TRIPLET=x64-windows" >> "$GITHUB_ENV" ;;
+          esac
+
+      - name: Install tmech
+        working-directory: tmech-src
+        run: |
+          cmake -B build $CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DTMECH_BUILD_TESTS=OFF -DTMECH_BUILD_EXAMPLES=OFF
+          cmake --install build --config Release --prefix "$GITHUB_WORKSPACE/deps"
+
+      - name: Configure
+        run: cmake -S . -B build $CMAKE_ARGS -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/deps" -DBUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel 4
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure --no-tests=error -j 4
